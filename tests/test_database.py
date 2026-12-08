@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+import sqlite3
+from contextlib import closing
 
 from database import RestaurantDB
 
@@ -120,6 +122,58 @@ class RestaurantDBTests(unittest.TestCase):
         categories = [row["name"] for row in self.db.list_categories()]
         self.assertIn("Snacks", categories)
         self.assertNotIn("Temporary", categories)
+
+    def test_daily_backup_prompt_is_due_once_per_day_when_skipped(self):
+        self.assertTrue(self.db.daily_backup_prompt_due())
+        self.db.mark_daily_backup_prompted()
+        self.assertFalse(self.db.daily_backup_prompt_due())
+
+        self.db.save_settings({
+            "last_backup_prompt": "2000-01-01",
+            "last_auto_backup": "2000-01-01",
+        })
+        self.assertTrue(self.db.daily_backup_prompt_due())
+
+    def test_manual_backup_suppresses_the_daily_prompt(self):
+        self.db.automatic_backup()
+        self.assertFalse(self.db.daily_backup_prompt_due())
+
+    def test_confirmed_daily_backup_captures_data_and_suppresses_repeat(self):
+        self.db.save_category("Backup category")
+        self.db.save_product("Backup meal", None, 100, 5, True)
+        cashier = self.db.authenticate("cashier", "cash-pass-123", "counter")
+        ingredient_id = self.db.save_ingredient(
+            "Backup ingredient", "g", 2, 1, opening_stock=20, user_id=cashier["id"],
+        )
+        meal = next(product for product in self.db.list_products() if product["name"] == "Backup meal")
+        self.db.create_order(
+            "Takeaway", None, [{"product_id": meal["id"], "quantity": 1}],
+            "Cash", 0, "", cashier["id"],
+        )
+        backup = self.db.automatic_backup_if_due()
+
+        self.assertIsNotNone(backup)
+        self.assertTrue(backup.is_file())
+        self.assertIsNone(self.db.automatic_backup_if_due())
+        self.assertFalse(self.db.daily_backup_prompt_due())
+
+        with closing(sqlite3.connect(backup)) as snapshot:
+            category = snapshot.execute(
+                "SELECT 1 FROM categories WHERE name='Backup category'"
+            ).fetchone()
+            settings = snapshot.execute(
+                "SELECT 1 FROM settings WHERE key='restaurant_name'"
+            ).fetchone()
+            orders = snapshot.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+            stock = snapshot.execute(
+                "SELECT on_hand FROM ingredients WHERE id=?", (ingredient_id,)
+            ).fetchone()[0]
+            stock_movements = snapshot.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0]
+        self.assertIsNotNone(category)
+        self.assertIsNotNone(settings)
+        self.assertEqual(orders, 1)
+        self.assertEqual(stock, 20)
+        self.assertGreater(stock_movements, 0)
 
 
 if __name__ == "__main__":
