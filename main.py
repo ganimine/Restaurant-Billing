@@ -145,6 +145,33 @@ class LoginDialog(QDialog):
             QMessageBox.warning(self, "Sign in failed", "Incorrect username or password for this login.")
 
 
+class LoginChoiceDialog(QDialog):
+    def __init__(self, restaurant_name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.role: str | None = None
+        self.setWindowTitle("Choose login")
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"<h2>{restaurant_name}</h2>"))
+        layout.addWidget(QLabel("Choose a workspace to sign in."))
+        for role, description in (
+            ("admin", "Manage menu, orders, stock and reports"),
+            ("counter", "Take dine-in and takeaway orders"),
+        ):
+            button = QPushButton(f"{role.title()} Login\n{description}")
+            button.setObjectName("primary")
+            button.setMinimumHeight(64)
+            button.clicked.connect(lambda checked=False, selected=role: self.choose(selected))
+            layout.addWidget(button)
+        exit_button = QPushButton("Exit")
+        exit_button.clicked.connect(self.reject)
+        layout.addWidget(exit_button)
+
+    def choose(self, role: str) -> None:
+        self.role = role
+        self.accept()
+
+
 class FirstRunDialog(QDialog):
     def __init__(self, db: RestaurantDB, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -943,7 +970,10 @@ class MainWindow(QMainWindow):
                     and (category_id is None or p["category_id"] == category_id)]
         for index, product in enumerate(filtered):
             self.product_grid.addWidget(
-                self._menu_tile(product, index, lambda p=product: self.add_to_cart(p)),
+                self._menu_tile(
+                    product, index,
+                    lambda checked=False, item=product: self.add_to_cart(item),
+                ),
                 index // 3, index % 3,
             )
 
@@ -1557,27 +1587,32 @@ def main() -> int:
             "restaurant_name": name_setup.name_input.text().strip(),
             "restaurant_setup_done": "1",
         })
-    choice = QMessageBox()
-    choice.setWindowTitle("Restaurant Billing")
-    choice.setText("Choose a workspace to sign in.")
-    admin = choice.addButton("Admin Login", QMessageBox.ButtonRole.AcceptRole)
-    counter = choice.addButton("Counter Login", QMessageBox.ButtonRole.ActionRole)
-    choice.addButton("Exit", QMessageBox.ButtonRole.RejectRole)
-    choice.exec()
-    clicked = choice.clickedButton()
-    if clicked not in (admin, counter):
+    choice = LoginChoiceDialog(settings.get("restaurant_name", "Restaurant Billing"))
+    if choice.exec() != QDialog.DialogCode.Accepted or not choice.role:
         return 0
-    role = "admin" if clicked is admin else "counter"
-    login = LoginDialog(db, role)
+    login = LoginDialog(db, choice.role)
     if login.exec() != QDialog.DialogCode.Accepted or not login.user:
         return 0
-    try:
-        db.automatic_backup_if_due()
-    except Exception as error:
-        QMessageBox.warning(
-            None, "Automatic backup failed",
-            f"Could not create today's automatic backup:\n{error}\n\nYou can continue, but create a backup from Settings.",
+    if db.daily_backup_prompt_due():
+        answer = QMessageBox.question(
+            None,
+            "Daily backup",
+            "Create today's backup now? It includes your restaurant settings, menu, orders, payments, reports data, and stock.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
         )
+        if answer == QMessageBox.StandardButton.Yes:
+            try:
+                path = db.automatic_backup_if_due()
+                if path:
+                    QMessageBox.information(None, "Backup complete", f"Today's backup was saved to:\n{path}")
+            except Exception as error:
+                QMessageBox.critical(
+                    None, "Backup failed",
+                    f"Could not create today's backup:\n{error}\n\nYou can retry from Settings & backups.",
+                )
+        else:
+            db.mark_daily_backup_prompted()
     window = MainWindow(db, login.user)
     window.show()
     return app.exec()

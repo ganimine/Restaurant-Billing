@@ -733,12 +733,27 @@ class RestaurantDB:
         folder = Path(settings["backup_dir"])
         folder.mkdir(parents=True, exist_ok=True)
         destination = folder / f"restaurant-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
-        return self.backup(destination)
+        path = self.backup(destination)
+        today = datetime.now().date().isoformat()
+        self.save_settings({
+            "last_auto_backup": today,
+            "last_backup_prompt": today,
+        })
+        return path
 
     def automatic_backup_if_due(self) -> Path | None:
         today = datetime.now().date().isoformat()
         if self.get_settings().get("last_auto_backup") == today:
             return None
-        path = self.automatic_backup()
-        self.save_settings({"last_auto_backup": today})
-        return path
+        return self.automatic_backup()
+
+    def daily_backup_prompt_due(self) -> bool:
+        today = datetime.now().date().isoformat()
+        settings = self.get_settings()
+        return (
+            settings.get("last_auto_backup") != today
+            and settings.get("last_backup_prompt") != today
+        )
+
+    def mark_daily_backup_prompted(self) -> None:
+        self.save_settings({"last_backup_prompt": datetime.now().date().isoformat()})
